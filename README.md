@@ -54,7 +54,7 @@ ai-fail-museum-deploy/
 | 2 | 이 저장소의 `supabase-schema.sql` **전체**를 복사해 붙여넣기 | 스크롤이 아주 길다 = 정상 |
 | 3 | **RUN** (또는 Ctrl/Cmd + Enter) | 아래쪽에 `Success. No rows returned` |
 | 4 | **Table Editor** 에서 표 3개 확인 | `exhibits` 6행, `prescriptions` 14행, `exhibit_votes` 0행 |
-| 5 | **Storage** 에서 버킷 확인 | `exhibits` 버킷, Public, 5MB 제한 |
+| 5 | **Storage** 에서 버킷 확인 | `exhibits` 버킷, Public, 30MB 제한 · 사진 4종 + 영상 3종 |
 | 6 | (선택) SQL Editor에서 확인 쿼리 실행 | 파일 맨 아래 주석 3줄의 `--` 를 지우고 RUN → 전시물 6건 출력 |
 
 이 파일은 **여러 번 실행해도 안전**합니다(이미 있으면 건너뜀).
@@ -122,12 +122,13 @@ python3 -m http.server 8000
 자동 검증(개발 환경):
 
 ```bash
-python3 tools/qa.py     # 데모 모드 + 온라인 모드(흉내 서버) 48개 항목 + 스크린샷
+python3 tools/qa.py        # 데모 모드 + 온라인 모드(흉내 서버) 54개 항목 + 스크린샷
+python3 tools/qa_video.py  # 영상(MP4/MOV/WEBM) 업로드·재생 36개 항목
 ```
 
-최근 결과: **48/48 통과** — 시드 6건 표시, 카테고리/검색/정렬, 투표 토글,
-제보(이미지 업로드 포함), 처방전 작성, 작성자 채택, 닉네임 변경, 새로고침 후 유지,
-콘솔 오류 없음.
+최근 결과: **qa.py 54/54 · qa_video.py 36/36 통과** — 시드 6건 표시, 카테고리/검색/정렬,
+투표 토글, 제보(사진·영상 업로드 포함), 처방전 작성, 작성자 채택, 닉네임 변경,
+새로고침 후 유지, 영상 카드 자동 재생·상세 컨트롤 재생, 콘솔 오류 없음.
 
 ---
 
@@ -138,7 +139,7 @@ python3 tools/qa.py     # 데모 모드 + 온라인 모드(흉내 서버) 48개 
 | `exhibits` | 전시물(망작) | 누구나 INSERT, 득표수는 트리거가 0으로 강제 |
 | `prescriptions` | 처방전(댓글) | 누구나 INSERT, `adopted`·`likes`는 강제 false/0 |
 | `exhibit_votes` | 투표 1인 1표 | **직접 쓰기 금지** — `toggle_vote()` 함수로만 |
-| Storage `exhibits` | 증거 이미지 | 누구나 업로드(5MB, png/jpg/webp/gif), 공개 읽기 |
+| Storage `exhibits` | 증거 사진·영상 | 누구나 업로드(30MB 상한, 사진 10MB / 영상 30MB, png·jpg·webp·gif + mp4·webm·mov), 공개 읽기 |
 
 함수 2개:
 - `toggle_vote(p_exhibit_id, p_voter_id, p_kind)` → 같은 걸 다시 누르면 취소, 반대쪽을 누르면 갈아타기. `{o_mel, o_rip, o_kind}` 반환
@@ -175,7 +176,7 @@ python3 tools/qa.py     # 데모 모드 + 온라인 모드(흉내 서버) 48개 
 | 화면 아래가 **노란 점(데모 모드)** | `config.js` 값이 비었거나 형식이 틀림. `https://` 로 시작하는지, anon 키를 넣었는지 확인 후 새로고침 |
 | 빨간 배너 "Supabase에 연결하지 못했습니다" | URL 오타 / 프로젝트 일시정지(무료 플랜은 1주 미사용 시 일시정지) / RLS 미적용 |
 | 글이 안 올라감 (400) | `supabase-schema.sql` 을 실행하지 않았거나 중간에 실패. SQL Editor에서 다시 전체 실행 |
-| 이미지 업로드 실패 (403/413) | Storage 버킷 `exhibits` 가 없거나 5MB 초과. Storage 메뉴에서 버킷·정책 확인 |
+| 사진·영상 업로드 실패 (403/413) | Storage 버킷 `exhibits` 가 없거나 용량 초과(사진 10MB·영상 30MB). 버킷의 `allowed_mime_types` 에 video/quicktime 이 빠져도 400 이 납니다 — Storage 메뉴에서 버킷 설정 확인 |
 | 투표가 안 됨 | `toggle_vote` 함수 권한 문제. SQL Editor에서 함수 부분만 다시 실행 |
 | 카카오톡 미리보기가 안 나옴 | `og:image` 가 상대 경로거나 캐시. 절대 주소로 바꾸고 카카오 디버거에서 캐시 삭제 |
 | 예전 시안과 똑같이 보임 | 정상입니다. 디자인은 시안 그대로이고 저장 위치만 서버로 바뀌었습니다 |

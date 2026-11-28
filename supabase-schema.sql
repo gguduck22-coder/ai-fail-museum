@@ -10,7 +10,7 @@
 --  이 파일은 여러 번 실행해도 안전합니다(이미 있으면 건너뜀).
 --  · 테이블 3개 : exhibits(전시물) / prescriptions(처방전) / exhibit_votes(투표)
 --  · 함수 2개   : toggle_vote(투표 토글) / adopt_prescription(작성자 채택)
---  · Storage 버킷 1개 : exhibits (공개 읽기 + 익명 업로드, 5MB 제한)
+--  · Storage 버킷 1개 : exhibits (공개 읽기 + 익명 업로드, 사진 10MB · 영상 30MB 제한)
 --  · 시드 데이터 6건 : 배포 직후 빈 화면이 아니도록
 -- =====================================================================
 
@@ -304,12 +304,13 @@ grant execute on function public.adopt_prescription(uuid, text)    to anon, auth
 
 
 -- ─────────────────────────────────────────────────────────────────────
---  6. Storage — 증거 이미지 버킷
---     공개 읽기 + 익명 업로드(5MB, 이미지 4종)
+--  6. Storage — 증거 사진 · 영상 버킷
+--     공개 읽기 + 익명 업로드(사진 10MB / 영상 30MB, 이미지 4종 + 영상 3종)
 -- ─────────────────────────────────────────────────────────────────────
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('exhibits', 'exhibits', true, 5242880,
-        array['image/png','image/jpeg','image/webp','image/gif'])
+values ('exhibits', 'exhibits', true, 31457280,
+        array['image/png','image/jpeg','image/webp','image/gif',
+              'video/mp4','video/webm','video/quicktime'])
 on conflict (id) do update
   set public             = excluded.public,
       file_size_limit    = excluded.file_size_limit,

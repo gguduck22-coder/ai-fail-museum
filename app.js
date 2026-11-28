@@ -29,7 +29,17 @@ const CATS = {
   prompt:  { label:'프롬프트 오해',emoji:'🙃', color:'#8b6cff' },
   video:   { label:'영상 붕괴',    emoji:'📼', color:'#4fd8c8' }
 };
-const MAX_UPLOAD = 5 * 1024 * 1024;
+/* 업로드 제한 — 사진 10MB, 영상 30MB (Supabase Storage 버킷 설정과 동일하게 유지) */
+const MAX_IMAGE_UPLOAD = 10 * 1024 * 1024;
+const MAX_VIDEO_UPLOAD = 30 * 1024 * 1024;
+const DEMO_MAX_IMAGE = 2 * 1024 * 1024;   // 데모 모드는 localStorage 용량 때문에 작게
+const DEMO_MAX_VIDEO = 3 * 1024 * 1024;
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'gif'];
+const VIDEO_EXT = ['mp4', 'webm', 'mov', 'm4v', 'ogv'];
+const MIME_BY_EXT = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', m4v: 'video/x-m4v', ogv: 'video/ogg'
+};
 const LS = {
   demo:   'mfm.deploy.v1',      // {posts:[], rx:{}}
   votes:  'mfm.myvotes.v1',     // {exhibitId: 'mel'|'rip'}
@@ -367,15 +377,19 @@ const CloudApi = {
     return (rows || []).map(normalizeExhibit).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
   },
   async upload(file) {
-    const ext = ((file.name || '').split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'jpg';
+    const rawExt = extOf(file.name);
+    const ext = (IMAGE_EXT.indexOf(rawExt) > -1 || VIDEO_EXT.indexOf(rawExt) > -1)
+      ? rawExt : (isVideoFile(file) ? 'mp4' : 'jpg');
     const path = VOTER_ID + '/' + Date.now().toString(36) + '-' + rnd(4) + '.' + ext;
     const url = API_BASE + '/storage/v1/object/exhibits/' + path.split('/').map(encodeURIComponent).join('/');
+    // 아이폰 .MOV 처럼 file.type 이 비어 있는 경우 확장자로 Content-Type 을 정합니다.
+    const contentType = file.type || MIME_BY_EXT[ext] || 'application/octet-stream';
     const res = await fetch(url, {
       method: 'POST',
       headers: {
         'apikey': CONFIG.SUPABASE_ANON_KEY,
         'Authorization': 'Bearer ' + CONFIG.SUPABASE_ANON_KEY,
-        'Content-Type': file.type || 'application/octet-stream',
+        'Content-Type': contentType,
         'x-upsert': 'false'
       },
       body: file
@@ -383,7 +397,7 @@ const CloudApi = {
     if (!res.ok) {
       let m = '';
       try { const j = await res.json(); m = j.message || j.error || ''; } catch (e) {}
-      throw new Error('이미지 업로드 실패 ' + (m || ('HTTP ' + res.status)));
+      throw new Error('파일 업로드 실패 ' + (m || ('HTTP ' + res.status)));
     }
     return API_BASE + '/storage/v1/object/public/exhibits/' + path;
   },
@@ -709,9 +723,52 @@ function resolveImg(u) {
   if (u.charAt(0) === '/') return u;
   return './' + u.replace(/^\.\//, '');
 }
-function artFor(it) {
+
+/* ── 사진 / 영상 판별 ───────────────────────────────────────────────
+   Storage 주소의 확장자로 판별합니다. (아이폰 .MOV 업로드 포함)
+   데모 모드의 data URL 은 MIME 이 앞에 붙으므로 그것으로 판별합니다. */
+function extOf(name) {
+  const m = /\.([a-z0-9]{1,5})$/i.exec(String(name || '').split(/[?#]/)[0]);
+  return m ? m[1].toLowerCase() : '';
+}
+function isVideoUrl(url) {
+  const s = String(url || '');
+  if (/^data:video\//i.test(s)) return true;
+  if (/^data:image\//i.test(s)) return false;
+  return /\.(mp4|webm|mov|m4v|ogv)([?#]|$)/i.test(s);
+}
+function isVideoFile(file) {
+  if (!file) return false;
+  if (/^video\//i.test(file.type || '')) return true;
+  return !file.type && VIDEO_EXT.indexOf(extOf(file.name)) > -1;
+}
+function mediaKindOf(file) {
+  if (!file) return null;
+  const ext = extOf(file.name);
+  const type = (file.type || '').toLowerCase();
+  if (IMAGE_EXT.indexOf(ext) > -1 || /^image\/(png|jpe?g|webp|gif)$/.test(type)) return 'image';
+  if (VIDEO_EXT.indexOf(ext) > -1 || /^video\/(mp4|webm|quicktime|x-m4v|ogg)$/.test(type)) return 'video';
+  return null;
+}
+function uploadLimit(kind, fallbackLimit) {
+  if (fallbackLimit) return fallbackLimit;
+  if (MODE === 'cloud') return kind === 'video' ? MAX_VIDEO_UPLOAD : MAX_IMAGE_UPLOAD;
+  return kind === 'video' ? DEMO_MAX_VIDEO : DEMO_MAX_IMAGE;
+}
+function limitText(kind) { return kind === 'video' ? '30MB' : '10MB'; }
+
+function artFor(it, detail) {
   if (!it.image_url) return '';
-  return '<img src="' + esc(resolveImg(it.image_url)) + '" alt="' + esc(it.title) + ' — AI 실패작 결과물" loading="lazy" decoding="async"'
+  const src = esc(resolveImg(it.image_url));
+  const label = esc(it.title) + ' — AI 실패작 결과물';
+  const fallback = ' onerror="this.style.display=\'none\';var a=this.parentNode.querySelector(\'.thumb__art\');if(a){a.style.zIndex=2;a.classList.remove(\'is-fallback\');}" ';
+  if (isVideoUrl(it.image_url)) {
+    // 피드 카드: 소리 없이 자동 재생 / 상세: 컨트롤(소리·정지·탐색) 노출
+    const attrs = detail ? 'controls autoplay loop playsinline' : 'muted loop playsinline autoplay';
+    return '<video class="media__video' + (detail ? ' media__video--detail' : '') + '" src="' + src + '" '
+      + attrs + ' preload="metadata"' + fallback + ' aria-label="' + label + ' (영상)"></video>';
+  }
+  return '<img src="' + src + '" alt="' + label + '" loading="lazy" decoding="async"'
     + ' onerror="this.style.display=\'none\';var a=this.parentNode.querySelector(\'.thumb__art\');if(a){a.style.zIndex=2;a.classList.remove(\'is-fallback\');}">';
 }
 function artLayer(it) {
@@ -732,7 +789,7 @@ function updateModeUI() {
     pill.classList.remove('is-demo');
     txt.textContent = '온라인 모드 · Supabase 연결됨';
     $('#verTag').textContent = 'V2.0 CLOUD';
-    $('#footNote').textContent = '게시물·투표·처방전은 Supabase 서버에 저장되어 모든 방문자와 공유됩니다. 전시된 이미지는 AI로 생성된 결과물이며, 실존 인물 사진은 사용하지 않았습니다.';
+    $('#footNote').textContent = '게시물·투표·처방전은 Supabase 서버에 저장되어 모든 방문자와 공유됩니다. 전시된 이미지·영상은 AI로 생성된 결과물이며, 실존 인물 사진은 사용하지 않았습니다.';
   } else {
     pill.classList.add('is-demo');
     txt.textContent = FORCE_DEMO && CLOUD_READY ? '데모 모드 (?demo=1)' : '데모 모드 · 이 브라우저에만 저장';
@@ -791,6 +848,7 @@ function cardHTML(it, rank) {
       <div class="thumb__scan"></div><div class="thumb__fade"></div>
       <span class="tag tag--cat" style="background:${c.color}">${c.emoji} ${c.label}</span>
       ${rankBadge || newBadge}
+      ${isVideoUrl(it.image_url) ? '<span class="tag tag--video">▶ 영상</span>' : ''}
       <span class="tag tag--model">${esc(it.model)}${it.model_ver ? ' · ' + esc(it.model_ver.split('·')[0].trim()) : ''}</span>
     </div>
     <div class="body">
@@ -924,9 +982,10 @@ function openDetail(id) {
     <div class="detail">
       <div class="detail__media">
         <div class="figure">
-          ${artLayer(it)}${artFor(it)}
+          ${artLayer(it)}${artFor(it, true)}
           <div class="thumb__scan"></div>
           <span class="tag tag--cat" style="background:${c.color}">${c.emoji} ${c.label}</span>
+          ${isVideoUrl(it.image_url) ? '<span class="tag tag--video">▶ 영상</span>' : ''}
         </div>
         <div class="detail__side">
           <div class="kv"><span>Model</span><b>${esc(it.model)}${it.model_ver ? ' · ' + esc(it.model_ver) : ''}</b></div>
@@ -946,7 +1005,7 @@ function openDetail(id) {
         <div class="symtags">${(it.symptoms || []).map(s => '<span class="symtag">' + esc(s) + '</span>').join('')}</div>
 
         <div class="sec">
-          <div class="sec__head"><h3>🧾 원본 프롬프트</h3><span class="hint">${it.image_url ? '이미지' : '영상'} 1건 · 12크레딧</span></div>
+          <div class="sec__head"><h3>🧾 원본 프롬프트</h3><span class="hint">${it.image_url ? (isVideoUrl(it.image_url) ? '영상 1건' : '이미지 1건') : '기록 1건'} · 12크레딧</span></div>
           <div style="position:relative">
             <button class="copy" data-copy="prompt">⧉ 복사</button>
             <div class="prompt" style="padding-top:34px">${esc(it.prompt)}</div>
@@ -1043,8 +1102,10 @@ function openDetail(id) {
 
 /* ────────────────────────────── 11. 제보 모달 ────────────────────────────── */
 let pendingFile = null;
+let pendingURL = null;
 function openReport() {
   pendingFile = null;
+  if (pendingURL) { try { URL.revokeObjectURL(pendingURL); } catch (e) {} pendingURL = null; }
   const models = ['Google Flow', 'Midjourney', 'Sora', 'Kling', 'Runway', 'Stable Diffusion', '기타'];
   openModal(`
     <div class="sheet__bar">
@@ -1092,17 +1153,18 @@ function openReport() {
       </div>
 
       <div class="field">
-        <label>증거 이미지 <span class="opt">(선택 · 최대 5MB)</span></label>
+        <label>증거 사진·영상 <span class="opt">(선택 · 사진 10MB / 영상 30MB)</span></label>
         <div class="drop" id="dropZone">
-          <input type="file" id="rFile" accept="image/png,image/jpeg,image/webp,image/gif">
-          <span class="big" aria-hidden="true">🖼</span>
-          <b>클릭하거나 이미지를 끌어다 놓으세요</b>
-          <span>JPG · PNG · WEBP · GIF / 5MB 이하<br>없으면 자동 생성 증거물 일러스트로 전시됩니다.</span>
+          <input type="file" id="rFile" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime">
+          <span class="big" aria-hidden="true">🎞</span>
+          <b>클릭하거나 사진·영상을 끌어다 놓으세요</b>
+          <span>사진 JPG · PNG · WEBP · GIF (10MB 이하)<br>영상 MP4 · MOV · WEBM (30MB 이하)<br>없으면 자동 생성 증거물 일러스트로 전시됩니다.</span>
         </div>
         <div id="uploadPrevWrap" hidden>
           <div class="upload-prev">
             <img id="uploadPrev" alt="업로드 미리보기">
-            <button type="button" class="rm" id="uploadRm" aria-label="이미지 제거">✕</button>
+            <video id="uploadPrevVideo" controls muted playsinline preload="metadata" hidden></video>
+            <button type="button" class="rm" id="uploadRm" aria-label="선택한 파일 제거">✕</button>
           </div>
           <div class="count" id="uploadSize"></div>
         </div>
@@ -1128,36 +1190,49 @@ function openReport() {
     $$('#catPick button').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.cat === state.addCat)));
   });
 
-  // 이미지 선택
+  // 사진·영상 선택
   const fileInput = $('#rFile'), drop = $('#dropZone');
+  function clearPreview() {
+    if (pendingURL) { try { URL.revokeObjectURL(pendingURL); } catch (e) {} pendingURL = null; }
+    const img = $('#uploadPrev'), vid = $('#uploadPrevVideo');
+    if (img) { img.removeAttribute('src'); img.hidden = false; }
+    if (vid) { try { vid.pause(); } catch (e) {} vid.removeAttribute('src'); try { vid.load(); } catch (e) {} vid.hidden = true; }
+    const wrap = $('#uploadPrevWrap'); if (wrap) wrap.hidden = true;
+  }
   function acceptFile(f) {
     if (!f) return;
-    if (!/^image\//.test(f.type)) { $('#rErr').textContent = '이미지 파일만 올릴 수 있습니다.'; return; }
-    // 오라인 모드는 Storage 5MB, 데모 모드는 브라우저 저장소(localStorage) 용량 때문에 2MB
-    const limit = MODE === 'cloud' ? MAX_UPLOAD : 2 * 1024 * 1024;
-    if (f.size > limit) {
-      $('#rErr').textContent = MODE === 'cloud'
-        ? '5MB 이하 이미지만 올릴 수 있습니다. (지금 파일: ' + (f.size / 1048576).toFixed(1) + 'MB)'
-        : '데모 모드에서는 2MB 이하 이미지만 저장됩니다. (지금 파일: ' + (f.size / 1048576).toFixed(1) + 'MB)';
+    const kind = mediaKindOf(f);
+    if (!kind) {
+      $('#rErr').textContent = '사진(JPG·PNG·WEBP·GIF) 또는 영상(MP4·MOV·WEBM)만 올릴 수 있습니다.';
       return;
     }
+    const limit = uploadLimit(kind);
+    if (f.size > limit) {
+      const mb = (f.size / 1048576).toFixed(1);
+      $('#rErr').textContent = MODE === 'cloud'
+        ? (kind === 'video'
+          ? '영상은 30MB 이하만 올릴 수 있습니다. (지금 파일: ' + mb + 'MB)'
+          : '사진은 10MB 이하만 올릴 수 있습니다. (지금 파일: ' + mb + 'MB)')
+        : '데모 모드에서는 ' + (kind === 'video' ? '영상 3MB' : '사진 2MB') + '까지만 저장됩니다. (지금 파일: ' + mb + 'MB)';
+      return;
+    }
+    clearPreview();
     pendingFile = f;
-    const fr = new FileReader();
-    fr.onload = () => {
-      $('#uploadPrev').src = fr.result;
-      $('#uploadPrevWrap').hidden = false;
-      $('#uploadSize').textContent = (f.size / 1024).toFixed(0) + 'KB · ' + (f.type || 'image');
-      $('#rErr').textContent = '';
-    };
-    fr.readAsDataURL(f);
+    pendingURL = URL.createObjectURL(f);
+    const img = $('#uploadPrev'), vid = $('#uploadPrevVideo');
+    if (kind === 'video') { img.hidden = true; vid.hidden = false; vid.src = pendingURL; }
+    else { vid.hidden = true; img.hidden = false; img.src = pendingURL; }
+    $('#uploadPrevWrap').hidden = false;
+    const sizeTxt = f.size >= 1048576 ? (f.size / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(f.size / 1024)) + 'KB';
+    $('#uploadSize').textContent = sizeTxt + ' · ' + (f.type || (kind === 'video' ? 'video' : 'image'));
+    $('#rErr').textContent = '';
   }
   fileInput.addEventListener('change', e => acceptFile(e.target.files && e.target.files[0]));
   ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('is-drag'); }));
   ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('is-drag'); }));
-  drop.addEventListener('drop', e => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) { pendingFile = f; acceptFile(f); } });
+  drop.addEventListener('drop', e => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) acceptFile(f); });
   $('#uploadRm').addEventListener('click', () => {
-    pendingFile = null; fileInput.value = '';
-    $('#uploadPrevWrap').hidden = true; $('#uploadPrev').removeAttribute('src');
+    pendingFile = null; fileInput.value = ''; clearPreview(); $('#rErr').textContent = '';
   });
 
   $('#reportForm').addEventListener('submit', async (e) => {
@@ -1173,7 +1248,7 @@ function openReport() {
 
     const btn = $('#rSubmit');
     btn.disabled = true;
-    btn.textContent = pendingFile ? '이미지 업로드 중…' : '제출 중…';
+    btn.textContent = pendingFile ? (isVideoFile(pendingFile) ? '영상 업로드 중…' : '사진 업로드 중…') : '제출 중…';
     try {
       const item = await Api.create({
         title: title, category: state.addCat, model: $('#rModel').value,

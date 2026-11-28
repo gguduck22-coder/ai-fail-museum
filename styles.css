@@ -398,3 +398,16 @@ select option{background:#151320;color:#f6f3ea}
   .nick b{max-width:100%;min-width:0}
 }
 @media(max-width:360px){ #searchToggle{display:none} }
+
+/* ── 영상(MP4 · MOV · WEBM) 전시 ────────────────────────────────────
+   피드 카드는 사진과 같은 4:5 프레임에 꽉 채우고, 상세 화면은
+   컨트롤이 가려지지 않도록 전체 프레임(contain)으로 보여줍니다. */
+.thumb video,.figure video{width:100%;height:100%;object-fit:cover;display:block;position:relative;z-index:1;
+  background:#12101a;transition:transform .5s cubic-bezier(.2,.7,.3,1)}
+.card:hover .thumb video{transform:scale(1.035)}
+.tag--video{bottom:10px;right:10px;background:rgba(10,9,14,.72);border:1px solid rgba(255,255,255,.18);
+  color:#e9e5f2;font-family:var(--mono);font-size:9.5px;letter-spacing:.04em}
+.figure .media__video--detail{object-fit:contain;background:#07060a}
+.upload-prev video{width:100%;height:100%;object-fit:contain;background:#07060a;display:block}
+@media(max-width:819px){.detail .figure video{object-position:center 42%}}
+.figure .tag--video{top:10px;right:10px;bottom:auto}
